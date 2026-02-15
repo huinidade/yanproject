@@ -1,0 +1,1 @@
+cmd_/home/alientek/QT_program/Dashboard/driver/ap3216c.mod := printf '%s\n'   ap3216c.o | awk '!x[$$0]++ { print("/home/alientek/QT_program/Dashboard/driver/"$$0) }' > /home/alientek/QT_program/Dashboard/driver/ap3216c.mod

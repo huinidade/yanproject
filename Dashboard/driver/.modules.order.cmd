@@ -1,0 +1,1 @@
+cmd_/home/alientek/QT_program/Dashboard/driver/modules.order := {   echo /home/alientek/QT_program/Dashboard/driver/ap3216c.ko;   echo /home/alientek/QT_program/Dashboard/driver/icm20608_driver.ko; :; } > /home/alientek/QT_program/Dashboard/driver/modules.order

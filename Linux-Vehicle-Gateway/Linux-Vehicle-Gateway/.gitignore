@@ -1,0 +1,29 @@
+# Object files
+*.o
+*.obj
+
+# Libraries
+*.a
+*.so
+*.so.*
+*.dylib
+
+# Kernel modules
+*.ko
+*.mod.c
+*.mod
+*.order
+*.symvers
+
+# Executables
+can_test
+gateway
+sensor_can_gateway
+driver/icm20608_app/icm20608_app
+driver/sensor_gateway/sensor_gateway
+test_ap1236c
+
+# Editor temporary files
+*.swp
+*~
+.vscode/

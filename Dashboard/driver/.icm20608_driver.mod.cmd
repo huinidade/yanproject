@@ -1,0 +1,1 @@
+cmd_/home/alientek/QT_program/Dashboard/driver/icm20608_driver.mod := printf '%s\n'   icm20608_driver.o | awk '!x[$$0]++ { print("/home/alientek/QT_program/Dashboard/driver/"$$0) }' > /home/alientek/QT_program/Dashboard/driver/icm20608_driver.mod

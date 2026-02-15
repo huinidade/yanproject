@@ -1,0 +1,52 @@
+# C++ objects and libs
+*.slo
+*.lo
+*.o
+*.a
+*.la
+*.lai
+*.so
+*.so.*
+*.dll
+*.dylib
+
+# Qt-es specific
+/.qmake.cache
+/.qmake.stash
+*.pro.user
+*.pro.user.*
+*.qconfig
+*.qmodules
+*.quuid
+Makefile*
+*-build-*
+
+# Qt generated files
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+Makefiles
+
+# Object files
+*.o
+*.obj
+
+# Architecture specific extensions/prefixes
+*m32*
+*m64*
+
+# Kernel modules
+*.ko
+*.mod.c
+*.mod
+*.order
+*.symvers
+
+# Editor temporary files
+*.swp
+*~
+*.autosave
+.vscode/
+
+# Executables
+Dashboard

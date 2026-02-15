@@ -1,0 +1,49 @@
+# C++ objects and libs
+*.slo
+*.lo
+*.o
+*.a
+*.la
+*.lai
+*.so
+*.so.*
+*.dll
+*.dylib
+
+# Qt specific
+/.qmake.cache
+/.qmake.stash
+*.pro.user
+*.pro.user.*
+*.qconfig
+*.qmodules
+*.quuid
+Makefile*
+*-build-*
+
+# Qt generated files
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+
+# Kernel modules
+*.ko
+*.mod.c
+*.mod
+*.order
+*.symvers
+
+# Editor temporary files
+*.swp
+*~
+*.autosave
+.vscode/
+
+# Executables
+Dashboard/Dashboard
+Linux-Vehicle-Gateway/Linux-Vehicle-Gateway/can_test
+Linux-Vehicle-Gateway/Linux-Vehicle-Gateway/gateway
+Linux-Vehicle-Gateway/Linux-Vehicle-Gateway/sensor_can_gateway
+Linux-Vehicle-Gateway/Linux-Vehicle-Gateway/driver/icm20608_app/icm20608_app
+Linux-Vehicle-Gateway/Linux-Vehicle-Gateway/driver/sensor_gateway/sensor_gateway
+Linux-Vehicle-Gateway/Linux-Vehicle-Gateway/test_ap1236c

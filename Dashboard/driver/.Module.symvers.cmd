@@ -1,0 +1,1 @@
+cmd_/home/alientek/QT_program/Dashboard/driver/Module.symvers :=  sed 's/ko$$/o/'  /home/alientek/QT_program/Dashboard/driver/modules.order | scripts/mod/modpost -m -a     -o /home/alientek/QT_program/Dashboard/driver/Module.symvers -e -i Module.symvers -T - 

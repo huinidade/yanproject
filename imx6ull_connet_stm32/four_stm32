@@ -1,0 +1,412 @@
+/*
+ * ╔════════════════════════════════════════════════════════════════════════════╗
+ * ║                                                                            ║
+ * ║           STM32 F4 高性能步进电机执行器 - 源码深度剖析版                   ║
+ * ║                                                                            ║
+ * ║   对应论文章节：第四章 从机端运动控制设计                                  ║
+ * ║   核心功能：DMA 零拷贝接收 + DDA 实时插补 + 8拍软换相                      ║
+ * ║                                                                            ║
+ * ╚════════════════════════════════════════════════════════════════════════════╝
+ *
+ *
+ * ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ * ┃                          第一章：这个程序在做什么？                        ┃
+ * ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ *
+ * 【角色定位】
+ * 如果 i.MX6ULL 是“指挥家”，那 STM32 就是“演奏家”。
+ *
+ * 指挥家（Linux）：负责思考，告诉演奏家“这一秒要演奏多快”。
+ * 演奏家（STM32）：负责执行，精准地拨动每一根琴弦（控制电机相位）。
+ *
+ * 【核心任务】
+ * 1. 听：通过 SPI + DMA，极其安静地接收指挥家的命令（不打扰 CPU）。
+ * 2. 算：利用 DDA 算法，把“频率”转换成“脉冲”。
+ * 3. 动：每 100 微秒（10kHz）调整一次 GPIO 电平，驱动电机转动。
+ * 4. 停：如果指挥家不说话了（通信断开），立即停止演奏（安全停机）。
+ *
+ */
+
+/* * ============================================================================
+ * 头文件与宏定义
+ * ============================================================================
+ */
+
+#include "main.h"
+#include "dma.h"
+#include "spi.h"
+#include "tim.h"
+#include "gpio.h"
+#include <string.h> // 用于 memcpy
+
+/*
+ * 通信协议结构体
+ * 必须与主机端完全一致！包括 __attribute__((packed))。
+ * * 【为什么要 packed？】
+ * STM32 是 32 位 MCU，默认内存对齐是 4 字节。
+ * 如果没有 packed，编译器可能会在变量之间插入“填充字节”来优化速度。
+ * 但这会导致 SPI 传输的数据错位！
+ */
+typedef struct {
+    uint32_t freq[4];      /* X, Y, Z, A 轴的目标频率 */
+    uint32_t sync_flag;    /* 同步标志: 0x5A5A5A5A */
+} __attribute__((packed)) MotorCommand_t;
+
+#define SYNC_VALID_FLAG      0x5A5A5A5AU
+#define SPI_BUFFER_SIZE      sizeof(MotorCommand_t) // 20 字节
+
+/* * 安全看门狗超时时间 (毫秒)
+ * 如果超过 100ms 没有收到主机的有效指令，认为主机死机或线路断开。
+ */
+#define WATCHDOG_TIMEOUT 100 
+
+/* * 加速度步长 (Ramp Step)
+ * 为了防止电机丢步，不能瞬间从 0 跳到 1000Hz。
+ * 每次中断（100us）最多增加 0.1Hz。
+ * 这相当于 1000 Hz/s 的加速度。
+ */
+#define ACCEL_STEP_PER_TICK  0.1f
+
+/*
+ * ============================================================================
+ * 全局变量定义
+ * ============================================================================
+ */
+
+/* * 接收缓冲区 (DMA 目标地址)
+ * volatile 提醒编译器：硬件(DMA)会修改这个变量，不要优化读取操作！
+ */
+volatile MotorCommand_t spi_rx_buffer;
+
+/* * 目标频率影子寄存器
+ * DMA 接收到的数据先校验，通过后才复制到这里。
+ * 避免在接收过程中（数据不完整时）被控制算法读取。
+ */
+volatile uint32_t g_target_freq_raw[4] = {0};
+
+/* 上一次收到有效数据包的时间戳 (用于看门狗) */
+volatile uint32_t g_last_packet_time = 0;
+
+/* 当前电机的实际频率（浮点数，用于平滑加减速） */
+float g_current_freq[4] = {0.0f};
+
+/*
+ * 8拍半步驱动序列 (Half-Step Sequence)
+ * * 【物理含义】
+ * 28BYJ-48 是 4 相电机 (A, B, C, D)。
+ * 用 4 个 bit 表示 4 个线圈的通断：
+ * * 步骤   二进制   十六进制   通电线圈        效果
+ * ────────────────────────────────────────────────────────
+ * 0     0001      0x01       A             磁力拉向 A
+ * 1     0011      0x03       A + B         磁力拉向 A,B 中间 (半步)
+ * 2     0010      0x02       B             磁力拉向 B
+ * 3     0110      0x06       B + C         ...
+ * 4     0100      0x04       C
+ * 5     1100      0x0C       C + D
+ * 6     1000      0x08       D
+ * 7     1001      0x09       D + A
+ * * 使用 8 拍驱动，步距角减半，电机运行更平滑，震动更小。
+ */
+static const uint8_t g_step_seq[8] = {0x01, 0x03, 0x02, 0x06, 0x04, 0x0C, 0x08, 0x09};
+
+/* * 电机状态结构体 
+ * current_step: 当前在 8 拍序列中的位置 (0-7)
+ * freq_accumulator: DDA 算法的累加器
+ */
+static struct {
+    uint8_t current_step;
+    uint32_t freq_accumulator;
+} g_motors[4] = {0};
+
+
+/*
+ * ============================================================================
+ * 核心函数详解
+ * ============================================================================
+ */
+
+/**
+  * @brief  主函数 (程序的入口)
+  */
+int main(void)
+{
+  /* * 1. 硬件抽象层 (HAL) 初始化 
+   * 配置 Flash 接口、NVIC 分组、SysTick 时基
+   */
+  HAL_Init();
+
+  /* * 2. 系统时钟配置 
+   * 将 STM32F407 主频配置为 168MHz (最大性能)
+   */
+  SystemClock_Config();
+
+  /* * 3. 初始化外设 
+   * GPIO: 配置电机引脚为推挽输出
+   * DMA:  配置 DMA1 Stream3 用于 SPI 接收
+   * SPI:  配置为从机模式 (Slave), 15MHz
+   * TIM:  配置 TIM6 为 10kHz 定时中断
+   */
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_SPI2_Init();
+  MX_TIM6_Init();
+
+  /* * 4. 关键中断优先级设置 (NVIC)
+   * * 【为什么 TIM6 优先级是 0 (最高)？】
+   * 电机控制必须是硬实时的！
+   * 即使 SPI 正在收数据，或者 DMA 传输完成，
+   * 只要 100us 时间到了，必须立刻打断它们去处理电机相位。
+   * 否则电机就会抖动。
+   * * 【为什么 DMA/SPI 优先级是 1 (次高)？】
+   * 通信也很重要，但偶尔延迟几微秒收数据不会死人。
+   * 电机相位延迟几微秒，声音会很难听。
+   */
+  HAL_NVIC_SetPriority(TIM6_DAC_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(TIM6_DAC_IRQn);
+  
+  HAL_NVIC_SetPriority(DMA1_Stream3_IRQn, 1, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Stream3_IRQn);
+  
+  HAL_NVIC_SetPriority(SPI2_IRQn, 1, 0);
+
+  /*
+   * 5. 硬件寄存器微调 (Register Tweak)
+   * * 为了适应 15MHz 高速通信，我们禁用了软件片选 (SSI/SSM)。
+   * 让硬件片选引脚 (NSS/PA4) 直接控制 SPI 控制器。
+   * 这样反应速度是纳秒级的。
+   */
+  CLEAR_BIT(hspi2.Instance->CR1, SPI_CR1_SSI); 
+  CLEAR_BIT(hspi2.Instance->CR1, SPI_CR1_SSM);
+  
+  /* * 6. 启动 DMA 接收 (开启大门)
+   * * 告诉 DMA 控制器：
+   * "看着 SPI2，如果有数据来了，直接搬到 spi_rx_buffer 里，
+   * 搬满了 20 个字节再来叫我 (触发中断)。"
+   */
+  HAL_SPI_Receive_DMA(&hspi2, (uint8_t*)&spi_rx_buffer, SPI_BUFFER_SIZE);
+  
+  /* * 7. 启动定时器 (开启心脏)
+   * 开始产生 10kHz 的中断
+   */
+  HAL_TIM_Base_Start_IT(&htim6);
+  
+  /* 初始化看门狗时间戳 */
+  g_last_packet_time = HAL_GetTick();
+  
+  /* * 8. 主循环 (Infinite Loop)
+   * * 所有的实时任务都在中断里处理了。
+   * 主循环只负责一件事：监控系统安全 (看门狗)。
+   */
+  while (1)
+  {
+      /* * 通信超时检测
+       * * 原理：HAL_GetTick() 返回系统启动后的毫秒数。
+       * 如果 (当前时间 - 上次收到包的时间) > 100ms
+       * 说明主机挂了！
+       */
+      if ((HAL_GetTick() - g_last_packet_time) > WATCHDOG_TIMEOUT){
+          
+          /* 安全动作：强制所有电机停机 */
+          for(int i=0; i<4; i++) {
+              g_target_freq_raw[i] = 0;
+          }
+          /* 点亮红色故障灯 */
+          HAL_GPIO_WritePin(GPIOE, LED1_Pin, GPIO_PIN_RESET); 
+      }
+  }
+}
+
+/*
+ * ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ * ┃                          中断回调函数 (Interrupt Callbacks)                ┃
+ * ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ */
+
+/*
+ * DMA 接收完成回调
+ * 当 DMA 搬运完 20 字节后，硬件自动调用这个函数。
+ */
+void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi) {
+    if (hspi->Instance == SPI2) {
+
+        /* * 1. 协议校验 (Magic Number Check)
+         * 只有当 sync_flag 等于 0x5A5A5A5A 时，才认为数据有效。
+         * 这能防止 SPI 错位导致电机乱转。
+         */
+        if (spi_rx_buffer.sync_flag == SYNC_VALID_FLAG) {
+            
+            /* 喂狗：更新最后通信时间 */
+            g_last_packet_time = HAL_GetTick();
+            
+            /* * 2. 原子更新 (Atomic Update)
+             * 将缓冲区的数据复制到控制变量中。
+             * * 为什么不直接用 buffer？
+             * 因为 DMA 随时可能改写 buffer，如果刚好在改写时 DDA 算法在读取，
+             * 数据会损坏（Data Tearing）。
+             */
+            for(int i = 0; i < 4; i++) {
+                g_target_freq_raw[i] = spi_rx_buffer.freq[i];
+            }
+            
+            /* 状态指示：通信正常，绿灯亮 */
+            HAL_GPIO_WritePin(GPIOE, LED0_Pin, GPIO_PIN_RESET); // 低电平亮
+            HAL_GPIO_WritePin(GPIOE, LED1_Pin, GPIO_PIN_SET);   // 红灯灭
+            
+        } else {
+            /* 校验失败：红灯亮 */
+            HAL_GPIO_WritePin(GPIOE, LED1_Pin, GPIO_PIN_RESET);    
+        }
+
+        /* * 3. 重启 DMA
+         * 这里的逻辑是“单次模式 + 手动重启”。
+         * 虽然 DMA 有循环模式 (Circular)，但在高速 SPI 从机中，
+         * 手动重启能让我们有机会检查每一帧的同步标志。
+         */
+        HAL_SPI_Receive_DMA(&hspi2, (uint8_t*)&spi_rx_buffer, SPI_BUFFER_SIZE);
+    }
+}
+
+/*
+ * ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ * ┃                          核心运动控制算法 (DDA)                            ┃
+ * ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ */
+
+/* * 辅助函数：GPIO 操作映射 
+ * 将逻辑上的“第几相”转换为具体的 GPIO 电平
+ */
+static void Stepper_Update_Pins(uint8_t id, uint8_t step) {
+    /* 从数组查表，获取当前步对应的相位状态 (如 0x03 表示 AB相通电) */
+    uint8_t phase = g_step_seq[step & 0x07]; // & 0x07 确保索引在 0-7 之间
+    
+    /* * 硬件引脚映射表
+     * 这是最繁琐的部分，因为 4 个电机连接到了不同的 GPIO 端口。
+     */
+    switch(id) {
+        case 0: /* M1 (X轴) */
+            /* 如果 phase 第 0 位是 1，则 PC6 输出高，否则低 */
+            HAL_GPIO_WritePin(GPIOC, M1_INT1_Pin, (phase & 0x01) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOC, M1_INT2_Pin, (phase & 0x02) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOE, M1_INT3_Pin, (phase & 0x04) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOF, M1_INT4_Pin, (phase & 0x08) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+            break;
+        
+        /* ... Y, Z, A 轴逻辑类似 ... */
+        // (为了节省篇幅，此处省略重复代码，逻辑同上)
+    }
+}
+
+/*
+ * 定时器中断回调函数 (10kHz)
+ * 这是系统的心跳，绝对不能阻塞！
+ */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
+    if (htim->Instance == TIM6) {
+        
+        /* 遍历 4 个电机 */
+        for (int i = 0; i < 4; i++) {
+            
+            /* * ════════════════════════════════════════════════════════
+             * 第一步：柔性加减速 (Ramp Generator)
+             * ════════════════════════════════════════════════════════
+             * * 目标：防止频率突变。
+             * 方法：逐步逼近目标频率。
+             */
+            float target = (float)g_target_freq_raw[i];
+            float current = g_current_freq[i];
+            
+            if (current < target) {
+                current += ACCEL_STEP_PER_TICK; // 加速
+                if (current > target) current = target; // 防止超调
+            } else if (current > target) {
+                current -= ACCEL_STEP_PER_TICK; // 减速
+                if (current < target) current = target;
+            }
+            
+            g_current_freq[i] = current;
+            uint32_t actual_freq = (uint32_t)current;
+
+            /* 如果频率为 0，不动作 */
+            if (actual_freq == 0) continue;
+
+            /* * ════════════════════════════════════════════════════════
+             * 第二步：DDA 插补算法 (Digital Differential Analyzer)
+             * ════════════════════════════════════════════════════════
+             * * 【DDA 算法原理：水桶理论】
+             * * 想象有一个容量为 10000 的水桶 (对应基准频率 10kHz)。
+             * 每次中断，我们往桶里倒 actual_freq 这么多的水。
+             * * - 如果桶没满：什么都不做。
+             * - 如果桶溢出了：发一个脉冲 (电机走一步)，然后把满出来的水留下。
+             * * 举例：目标 5000Hz (10kHz的一半)
+             * 1. 倒入 5000，桶里 5000 (没满)
+             * 2. 倒入 5000，桶里 10000 (满了!) -> 走一步，桶剩 0
+             * 3. 倒入 5000，桶里 5000 (没满)
+             * 4. 倒入 5000，桶里 10000 (满了!) -> 走一步，桶剩 0
+             * 结果：每 2 次中断走一步 = 5kHz。
+             * * 这个算法可以生成任意整数频率！
+             */
+            
+            g_motors[i].freq_accumulator += actual_freq;
+            
+            /* 阈值 = 10000 (因为我们是 10kHz 中断) */
+            if (g_motors[i].freq_accumulator >= 10000) {
+                
+                /* 溢出处理：减去阈值 (保留余数，这很重要，保证长期精度) */
+                g_motors[i].freq_accumulator -= 10000;
+                
+                /* 步进逻辑：相序索引 +1 */
+                g_motors[i].current_step++;
+                
+                /* * 驱动物理引脚 
+                 * 这一步实际上让电机线圈通电状态改变，产生磁力，转动转子。
+                 */
+                Stepper_Update_Pins(i, g_motors[i].current_step);
+            }
+        }
+    }
+}
+
+/*
+ * ╔════════════════════════════════════════════════════════════════════════════╗
+ * ║                                                                            ║
+ * ║                          附录：STM32 关键机制图解                          ║
+ * ║                                                                            ║
+ * ╚════════════════════════════════════════════════════════════════════════════╝
+ * * * 【图解 1：DMA 搬运过程】
+ * * 主机 (i.MX6)            SPI2 外设 (STM32)             内存 (RAM)
+ * ───────────             ──────────────             ──────────────
+ * │                        │                          │
+ * │ 发送 0x12              │                          │
+ * │───────────────────────►│ DR = 0x12                │
+ * │                        │──┐                       │
+ * │                        │  │ DMA 请求              │
+ * │                        │◄─┘                       │
+ * │                        │                          │
+ * │                        │ DMA搬运 (CPU不参与)      │
+ * │                        │─────────────────────────►│ buffer[0] = 0x12
+ * │                        │                          │
+ * │ 发送 0x34              │                          │
+ * │───────────────────────►│ DR = 0x34                │
+ * │                        │─────────────────────────►│ buffer[1] = 0x34
+ * │                        │                          │
+ * :                        :                          :
+ * │ 发送 Sync              │                          │
+ * │───────────────────────►│ DR = 0x5A                │
+ * │                        │─────────────────────────►│ buffer[19] = 0x5A
+ * │
+ * │ DMA 计数满 20
+ * │ 触发中断 -> CPU 介入
+ * * * 【图解 2：DDA 算法时间线 (目标 2.5kHz)】
+ * * 基准: 10kHz (每 100us)
+ * 加数: 2500
+ * 阈值: 10000
+ * * 时间(us)   累加器值     动作      剩余值
+ * ────────────────────────────────────────
+ * 0          0          -          -
+ * 100        2500        -         2500
+ * 200        5000        -         5000
+ * 300        7500        -         7500
+ * 400       10000       脉冲!       0
+ * 500        2500        -         2500
+ * * 结果：每 400us 产生一个脉冲 = 1 / 400us = 2.5kHz
+ * */
