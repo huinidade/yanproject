@@ -30,6 +30,15 @@ document.addEventListener('DOMContentLoaded', function() {
     
     // Update time every minute
     setInterval(updateActivityTimes, 60000);
+    
+    // Simulate real-time user count updates every 5 seconds
+    setInterval(() => {
+        const totalUsers = document.getElementById('totalUsers');
+        if (!totalUsers) return;
+        const currentValue = parseInt(totalUsers.textContent.replace(/,/g, ''));
+        const newValue = currentValue + Math.floor(Math.random() * 5);
+        totalUsers.textContent = newValue.toLocaleString();
+    }, 5000);
 });
 
 // Draw a simple line chart using canvas
@@ -122,9 +131,12 @@ function updateActivityTimes() {
     const activityList = document.getElementById('activityList');
     if (!activityList) return;
     
+    // Initial activity times in minutes: [new user registration, payment, system update]
+    const INITIAL_ACTIVITY_TIMES = [2, 5, 60];
+    
     const items = activityList.querySelectorAll('.activity-time');
     items.forEach((item, index) => {
-        const minutes = [2, 5, 60][index] + 1;
+        const minutes = INITIAL_ACTIVITY_TIMES[index] + 1;
         if (minutes < 60) {
             item.textContent = `${minutes}分钟前`;
         } else {
@@ -132,11 +144,3 @@ function updateActivityTimes() {
         }
     });
 }
-
-// Simulate real-time updates
-setInterval(() => {
-    const totalUsers = document.getElementById('totalUsers');
-    const currentValue = parseInt(totalUsers.textContent.replace(/,/g, ''));
-    const newValue = currentValue + Math.floor(Math.random() * 5);
-    totalUsers.textContent = newValue.toLocaleString();
-}, 5000);
