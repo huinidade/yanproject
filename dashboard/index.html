@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - 仪表板</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>📊 Dashboard 仪表板</h1>
+            <p class="subtitle">实时数据监控面板</p>
+        </header>
+
+        <div class="dashboard-grid">
+            <!-- Stats Cards -->
+            <div class="card stat-card">
+                <div class="card-header">
+                    <h3>👥 总用户数</h3>
+                </div>
+                <div class="card-body">
+                    <div class="stat-value" id="totalUsers">0</div>
+                    <div class="stat-change positive">↑ 12%</div>
+                </div>
+            </div>
+
+            <div class="card stat-card">
+                <div class="card-header">
+                    <h3>📈 今日访问</h3>
+                </div>
+                <div class="card-body">
+                    <div class="stat-value" id="todayVisits">0</div>
+                    <div class="stat-change positive">↑ 8%</div>
+                </div>
+            </div>
+
+            <div class="card stat-card">
+                <div class="card-header">
+                    <h3>💰 总收入</h3>
+                </div>
+                <div class="card-body">
+                    <div class="stat-value">¥<span id="totalRevenue">0</span></div>
+                    <div class="stat-change positive">↑ 15%</div>
+                </div>
+            </div>
+
+            <div class="card stat-card">
+                <div class="card-header">
+                    <h3>⚡ 系统状态</h3>
+                </div>
+                <div class="card-body">
+                    <div class="stat-value status-value">
+                        <span class="status-indicator active"></span>
+                        正常运行
+                    </div>
+                    <div class="stat-change">99.9% 在线率</div>
+                </div>
+            </div>
+
+            <!-- Chart Card -->
+            <div class="card chart-card">
+                <div class="card-header">
+                    <h3>📊 访问趋势</h3>
+                </div>
+                <div class="card-body">
+                    <canvas id="visitsChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Recent Activities -->
+            <div class="card activity-card">
+                <div class="card-header">
+                    <h3>🔔 最近活动</h3>
+                </div>
+                <div class="card-body">
+                    <div class="activity-list" id="activityList">
+                        <div class="activity-item">
+                            <span class="activity-icon">👤</span>
+                            <div class="activity-content">
+                                <div class="activity-title">新用户注册</div>
+                                <div class="activity-time">2分钟前</div>
+                            </div>
+                        </div>
+                        <div class="activity-item">
+                            <span class="activity-icon">💳</span>
+                            <div class="activity-content">
+                                <div class="activity-title">订单支付成功</div>
+                                <div class="activity-time">5分钟前</div>
+                            </div>
+                        </div>
+                        <div class="activity-item">
+                            <span class="activity-icon">📝</span>
+                            <div class="activity-content">
+                                <div class="activity-title">系统更新完成</div>
+                                <div class="activity-time">1小时前</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <footer>
+            <p>© 2026 Dashboard Project | Made with ❤️</p>
+        </footer>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>
